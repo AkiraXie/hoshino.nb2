@@ -9,13 +9,19 @@ Tavily API / 博查 API）都在 ``hoshino.ai.search``，工具返回结构化�
 
 from __future__ import annotations
 
+from typing import Annotated
+
+from pydantic import Field
 from pydantic_ai import RunContext
 
 from ... import provider, search
 from ...deps import AgentDeps
 
 
-async def web_search(ctx: RunContext[AgentDeps], query: str) -> str:
+async def web_search(
+    ctx: RunContext[AgentDeps],
+    query: Annotated[str, Field(description="搜索查询词；用具体实体/短句，避免整段问题")],
+) -> str:
     """搜索网页获取最新信息、事实或资料（deepseek / tavily / 博查）。
 
     想了解某件事时优先用这个工具；只有当你已经有具体网址、需要它的全文时

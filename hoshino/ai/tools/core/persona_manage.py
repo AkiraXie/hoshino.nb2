@@ -7,8 +7,9 @@ use/reset 需 ADMIN；global/delete 仅可通过 ``ai persona`` admin command �
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
+from pydantic import Field
 from pydantic_ai import RunContext
 
 from ... import persona, store
@@ -19,11 +20,19 @@ PersonaAction = Literal["list", "show", "create", "update", "use", "reset", "glo
 
 async def persona_manage(
     ctx: RunContext[AgentDeps],
-    action: PersonaAction,
-    name: str = "",
-    gender: str = "",
-    personality: str = "",
-    description: str = "",
+    action: Annotated[
+        PersonaAction,
+        Field(
+            description=(
+                "操作：list 列出 / show 查看 / create 创建 / update 更新 / "
+                "use 绑定当前会话 / reset 解除绑定 / global 全局 / delete 删除"
+            )
+        ),
+    ],
+    name: Annotated[str, Field(description="persona 名字；list/reset 之外的操作通常必填")] = "",
+    gender: Annotated[str, Field(description="性别特征（可选）")] = "",
+    personality: Annotated[str, Field(description="性格特征（可选，create/update 用）")] = "",
+    description: Annotated[str, Field(description="一句话简介（可选）")] = "",
 ) -> str:
     """管理人设（persona）。
 

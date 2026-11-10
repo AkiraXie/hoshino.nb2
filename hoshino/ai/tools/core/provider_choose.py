@@ -10,8 +10,9 @@ provider 是全局资源，不与 scope 绑定；只写 scope 级模型覆盖
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
+from pydantic import Field
 from pydantic_ai import RunContext
 
 from ... import provider, store
@@ -87,8 +88,19 @@ def _parse_model_spec(value: str) -> tuple[str, str] | None:
 
 async def provider_choose(
     ctx: RunContext[AgentDeps],
-    action: ProviderAction,
-    value: str = "",
+    action: Annotated[
+        ProviderAction,
+        Field(description="操作：status 查看 / provider 切全局默认 / model 设本会话 / reset 回退"),
+    ],
+    value: Annotated[
+        str,
+        Field(
+            description=(
+                "参数值：provider <id> 时是 provider id；"
+                "model <provider> <model> 或 <provider>/<model> 时是组合；其余为空"
+            )
+        ),
+    ] = "",
 ) -> str:
     """管理当前会话的统一 model，以及全局默认 provider（仅超级用户可用）。
 

@@ -69,6 +69,7 @@ def build_agent(config: Any, provider_id: str, record: Any, model: str) -> Any:
         proxy=provider.resolve_effective_proxy(record, config.proxy),
         tool_max_retries=config.tool_max_retries,
         step_timeout_seconds=config.step_timeout_seconds,
+        tool_search_max_results=config.tool_search_max_results,
     )
 
 

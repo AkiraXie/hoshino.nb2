@@ -35,7 +35,14 @@ from pydantic_ai.exceptions import (
     UsageLimitExceeded,
     UserError,
 )
-from pydantic_ai.messages import ModelMessage, ModelRequest, UserContent, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    RetryPromptPart,
+    ToolReturnPart,
+    UserContent,
+    UserPromptPart,
+)
 from pydantic_ai.run import AgentRunResult
 from pydantic_ai.tools import DeferredToolResults
 from pydantic_ai.usage import UsageLimits
@@ -75,10 +82,33 @@ class StepDetail:
 
 
 @dataclass(slots=True)
+class ToolAudit:
+    """一次工具调用的审计记录（进程内，由 surfaces 落库）。
+
+    token 字段是「发起这次调用的模型请求」用量按同一步工具调用数均摊后的份额，
+    避免同一请求的 token 在多条工具记录里重复计数。缓存字段来自 provider 上报的
+    ``cache_read_tokens`` / ``cache_write_tokens``，未上报时为 0。
+    """
+
+    step: int = 0
+    name: str = ""
+    call_id: str = ""
+    args_summary: str = "{}"
+    started_at: float = 0.0
+    duration_ms: float = 0.0
+    result_chars: int = 0
+    status: str = "pending"  # pending | ok | error | aborted
+    request_tokens: int = 0
+    response_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+
+
+@dataclass(slots=True)
 class RunLog:
     """一次 turn 的进程内观测收集（可观测/审计，非持久化对象）。
 
-    ``run_agent`` 在迭代图节点时填充 steps / step_at / tool_calls；
+    ``run_agent`` 在迭代图节点时填充 steps / step_at / tool_calls / tool_audits；
     started_at 在首次进入时设置（跨 retry 尝试不重置），ended_at / reason 在
     退出或异常时设置。``reason`` 取值：completed | error | timeout |
     max-requests | aborted。step_at / step_details 耗时在下一步事件到达时结算
@@ -92,6 +122,7 @@ class RunLog:
     step_at: list[float] = field(default_factory=list)  # 每个 model request 完成时刻
     step_details: list[StepDetail] = field(default_factory=list)  # 每步上下文度量
     tool_calls: list[dict] = field(default_factory=list)  # {name, args_summary}
+    tool_audits: list[ToolAudit] = field(default_factory=list)  # 每次工具调用审计
     reason: str = ""
 
 
@@ -235,20 +266,115 @@ def _measure_response_chars(node: Any) -> int:
     return sum(_part_chars(part) for part in getattr(response, "parts", None) or [])
 
 
-def _tool_call_parts(node: Any) -> list[tuple[str, Any]]:
-    """duck-typed 提取 CallToolsNode 的 (tool_name, args) 序列。
+def _tool_call_entries(node: Any) -> list[dict[str, Any]]:
+    """duck-typed 提取 CallToolsNode 的工具调用（name / args / call_id）。
 
     容忍 pydantic-ai 版本差异；非 ``CallToolsNode`` 或解析失败返回空列表。
+    ``call_id`` 用于下一步把 ToolReturnPart / RetryPromptPart 与调用配对。
     """
     if type(node).__name__ != "CallToolsNode":
         return []
     response = getattr(node, "model_response", None)
-    calls: list[tuple[str, Any]] = []
+    entries: list[dict[str, Any]] = []
     for part in getattr(response, "parts", None) or []:
         name = getattr(part, "tool_name", None)
-        if name:
-            calls.append((str(name), getattr(part, "args", None)))
-    return calls
+        if not name:
+            continue
+        entries.append(
+            {
+                "name": str(name),
+                "args": getattr(part, "args", None),
+                "call_id": str(getattr(part, "tool_call_id", "") or ""),
+            }
+        )
+    return entries
+
+
+def _tool_call_parts(node: Any) -> list[tuple[str, Any]]:
+    """duck-typed 提取 CallToolsNode 的 (tool_name, args) 序列。"""
+    return [(entry["name"], entry["args"]) for entry in _tool_call_entries(node)]
+
+
+def _is_output_tool(ctx: GraphRunContext, name: str) -> bool:
+    """输出工具（reply 等）不是「工具使用」，不进入工具审计。"""
+    manager = getattr(getattr(ctx, "deps", None), "tool_manager", None)
+    get_tool_def = getattr(manager, "get_tool_def", None)
+    if not callable(get_tool_def):
+        return False
+    try:
+        tool_def = get_tool_def(name)
+    except Exception:
+        return False
+    return getattr(tool_def, "kind", None) == "output"
+
+
+def _usage_values(usage: Any) -> tuple[int, int, int, int]:
+    """从 RunUsage 读取 (输入, 输出, 缓存读, 缓存写) token；缺失字段记 0。"""
+    return (
+        int(getattr(usage, "input_tokens", 0) or 0),
+        int(getattr(usage, "output_tokens", 0) or 0),
+        int(getattr(usage, "cache_read_tokens", 0) or 0),
+        int(getattr(usage, "cache_write_tokens", 0) or 0),
+    )
+
+
+def _share_usage(delta: tuple[int, int, int, int], count: int) -> list[tuple[int, int, int, int]]:
+    """把一步模型请求的用量均摊到该步的多个工具调用（余数给前几个）。"""
+    if count <= 0:
+        return []
+    quotient = [value // count for value in delta]
+    remainder = [value % count for value in delta]
+    return [
+        tuple(quotient[field] + (1 if index < remainder[field] else 0) for field in range(4))
+        for index in range(count)
+    ]
+
+
+def _content_chars(content: Any) -> int:
+    """工具返回内容的规模（字符 / 字节 / 列表逐项 / 其余取 str 长度）。"""
+    if content is None:
+        return 0
+    if isinstance(content, str | bytes):
+        return len(content)
+    if isinstance(content, list | tuple):
+        return sum(_content_chars(item) for item in content)
+    data = getattr(content, "data", None)
+    if isinstance(data, bytes):
+        return len(data)
+    return len(str(content))
+
+
+def _finalize_tool_results(message: Any, pending: dict[str, ToolAudit], now: float) -> None:
+    """用下一次 ModelRequest 的 tool return / retry 结算 pending 审计。
+
+    注意 pydantic-ai 的 tool-return 请求在 ``ModelRequestNode.run()`` 里才 append 到
+    history；节点事件先于执行触发，所以要从节点的 ``request`` 取 parts，而不是
+    ``state.message_history[-1]``（那里还是上一步的 ModelResponse）。
+    """
+    for part in getattr(message, "parts", None) or []:
+        call_id = str(getattr(part, "tool_call_id", "") or "")
+        audit = pending.pop(call_id, None) if call_id else None
+        if audit is None:
+            continue
+        if isinstance(part, RetryPromptPart):
+            audit.status = "error"
+        elif isinstance(part, ToolReturnPart):
+            audit.status = "ok"
+        else:
+            pending[call_id] = audit
+            continue
+        audit.result_chars = _content_chars(getattr(part, "content", None))
+        audit.duration_ms = max(0.0, (now - audit.started_at) * 1000)
+
+
+def _finalize_pending_audits(run_log: RunLog) -> None:
+    """run 结束时仍无返回的调用（审批挂起 / 异常中断）标记 aborted。"""
+    now = time.time()
+    for audit in run_log.tool_audits:
+        if audit.status != "pending":
+            continue
+        audit.status = "aborted"
+        audit.duration_ms = max(0.0, (now - audit.started_at) * 1000)
 
 
 def tool_calls_from_node(node: Any) -> list[str]:
@@ -400,12 +526,16 @@ async def run_agent(
     # debug 观测：上一步 CallToolsNode 的工具返回大小，供下一步 ModelRequestNode 关联。
     _last_response_chars = 0
     _last_request_start = 0.0
+    # 工具审计：累计用量快照 + 等待 tool return 结算的调用（按 call_id 配对）。
+    _last_usage = (0, 0, 0, 0)
+    _pending_audits: dict[str, ToolAudit] = {}
     compacted = False
     spill_done = False
     wrap_injected = False
 
     async def _observe(node: Any, ctx: GraphRunContext) -> None:
-        nonlocal _last_response_chars, _last_request_start, compacted, spill_done, wrap_injected
+        nonlocal _last_response_chars, _last_request_start, _last_usage
+        nonlocal compacted, spill_done, wrap_injected
         config = getattr(deps, "config", None)
         state = getattr(ctx, "state", None)
         history = getattr(state, "message_history", None)
@@ -443,6 +573,11 @@ async def run_agent(
                         delta=now - prev_done,
                     )
                 )
+                # 上一步工具调用在进入本请求前已执行完：用本次 request 的 tool return
+                # 结算审计（request 尚未 append 到 history）。
+                request = getattr(node, "request", None)
+                if request is not None:
+                    _finalize_tool_results(request, _pending_audits, now)
                 logger.debug(
                     f"AI step {run_log.steps} model_request start | "
                     f"msgs={msgs} parts={parts} text_chars={text_chars:,} "
@@ -464,6 +599,37 @@ async def run_agent(
             elif name == "CallToolsNode":
                 calls = tool_call_events_from_node(node)
                 run_log.tool_calls.extend(calls)
+                # 工具审计：本次模型请求的用量增量按调用数均摊，记录到每个调用。
+                # 输出工具（reply）不记：它结束本轮，没有可审计的“工具执行”。
+                entries = [
+                    entry
+                    for entry in _tool_call_entries(node)
+                    if not _is_output_tool(ctx, entry["name"])
+                ]
+                if entries:
+                    usage_now = _usage_values(getattr(state, "usage", None))
+                    delta = tuple(
+                        max(0, current - previous)
+                        for current, previous in zip(usage_now, _last_usage, strict=True)
+                    )
+                    _last_usage = usage_now
+                    for entry, share in zip(
+                        entries, _share_usage(delta, len(entries)), strict=True
+                    ):
+                        audit = ToolAudit(
+                            step=run_log.steps,
+                            name=entry["name"],
+                            call_id=entry["call_id"],
+                            args_summary=redact_args(entry["args"]),
+                            started_at=now,
+                            request_tokens=share[0],
+                            response_tokens=share[1],
+                            cache_read_tokens=share[2],
+                            cache_write_tokens=share[3],
+                        )
+                        run_log.tool_audits.append(audit)
+                        if audit.call_id:
+                            _pending_audits[audit.call_id] = audit
                 # 度量模型响应中的文本 + 思考大小（下一步 prompt 规模的参考）。
                 _last_response_chars = _measure_response_chars(node)
                 # 上一个 model request 恰在本事件前执行完毕：在此结算其耗时。
@@ -533,6 +699,9 @@ async def run_agent(
         if run_log is not None:
             run_log.ended_at = time.time()
         raise
+    finally:
+        if run_log is not None:
+            _finalize_pending_audits(run_log)
 
 
 def is_transient_error(exc: Exception) -> bool:

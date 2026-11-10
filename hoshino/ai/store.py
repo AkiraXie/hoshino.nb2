@@ -830,6 +830,100 @@ def aggregate_usage_by_model(
     return rows
 
 
+class AIToolAuditEvent(Base):
+    """一次工具调用的审计行（由 runner 的 ToolAudit 落库）。"""
+
+    __tablename__ = "ai_tool_audit_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[float] = mapped_column(Float, nullable=False, default=time.time)
+    provider_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    scope_key: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    conversation_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    model: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    surface: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    step: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tool_name: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    tool_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    category: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    args_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    duration_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    result_chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    request_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    response_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cache_read_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cache_write_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+def record_tool_audit_events(events: list[dict[str, Any]]) -> None:
+    """批量写入工具调用审计行；空列表直接返回。"""
+    if not events:
+        return
+    now = time.time()
+    with Session() as session:
+        session.add_all(AIToolAuditEvent(ts=now, **event) for event in events)
+        session.commit()
+
+
+def aggregate_tool_usage(since_ts: float | None = None) -> list[dict[str, Any]]:
+    """按工具名聚合审计：调用数、成功/失败、token、缓存 token、耗时与返回规模。"""
+    stmt = select(
+        AIToolAuditEvent.tool_name,
+        AIToolAuditEvent.tool_id,
+        AIToolAuditEvent.category,
+        func.count(AIToolAuditEvent.id),
+        func.sum(case((AIToolAuditEvent.status == "ok", 1), else_=0)),
+        func.sum(case((AIToolAuditEvent.status == "error", 1), else_=0)),
+        func.sum(case((AIToolAuditEvent.status == "aborted", 1), else_=0)),
+        func.sum(AIToolAuditEvent.request_tokens),
+        func.sum(AIToolAuditEvent.response_tokens),
+        func.sum(AIToolAuditEvent.cache_read_tokens),
+        func.sum(AIToolAuditEvent.cache_write_tokens),
+        func.avg(AIToolAuditEvent.duration_ms),
+        func.sum(AIToolAuditEvent.result_chars),
+    ).group_by(AIToolAuditEvent.tool_name, AIToolAuditEvent.tool_id, AIToolAuditEvent.category)
+    if since_ts is not None:
+        stmt = stmt.where(AIToolAuditEvent.ts >= since_ts)
+    stmt = stmt.order_by(func.count(AIToolAuditEvent.id).desc())
+
+    rows: list[dict[str, Any]] = []
+    with Session() as session:
+        for (
+            tool_name,
+            tool_id,
+            category,
+            calls,
+            ok,
+            errors,
+            aborted,
+            request_tokens,
+            response_tokens,
+            cache_read,
+            cache_write,
+            duration,
+            result_chars,
+        ) in session.execute(stmt):
+            rows.append(
+                {
+                    "tool_name": tool_name,
+                    "tool_id": tool_id or tool_name,
+                    "category": category,
+                    "calls": calls or 0,
+                    "ok_count": ok or 0,
+                    "error_count": errors or 0,
+                    "aborted_count": aborted or 0,
+                    "request_tokens": request_tokens or 0,
+                    "response_tokens": response_tokens or 0,
+                    "cache_read_tokens": cache_read or 0,
+                    "cache_write_tokens": cache_write or 0,
+                    "avg_duration_ms": duration or 0.0,
+                    "result_chars": result_chars or 0,
+                }
+            )
+    return rows
+
+
 # ------------------------------------------------------------ tool bindings
 
 

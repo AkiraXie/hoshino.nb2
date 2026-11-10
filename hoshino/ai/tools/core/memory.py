@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
+from pydantic import Field
 from pydantic_ai import RunContext
 
 from ... import store
@@ -17,9 +18,11 @@ MemoryAction = Literal["get", "set", "delete", "list"]
 
 async def memory(
     ctx: RunContext[AgentDeps],
-    action: MemoryAction = "list",
-    key: str = "",
-    value: str = "",
+    action: Annotated[
+        MemoryAction, Field(description="操作：get 读取 / set 写入 / delete 删除 / list 列出 key")
+    ] = "list",
+    key: Annotated[str, Field(description="记忆 key；get/set/delete 必填")] = "",
+    value: Annotated[str, Field(description="要写入的值；仅 set 使用，限 2000 字符")] = "",
 ) -> str:
     """读写当前会话 scope 的长期记忆。
 

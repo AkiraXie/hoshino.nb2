@@ -64,14 +64,16 @@ def build_model_prompt(model: str) -> str:
 TOOL_CALL_PROMPT = """【工具使用策略】
 你可以使用工具完成实际操作。请把握何时用、为何用，而非记忆 schema（schema 会随调用提供）。
 
-- core（基础，无副作用）：now 查询时间、memory 读写长期记忆、persona_manage 管理人设、
-  hoshino_nb2_code 只读仓库知识（概况/规范/命令 help/源码）。
+- core（基础，无副作用）：now 查询时间、memory 读写长期记忆、hoshino_nb2_code
+  只读仓库知识（概况/规范/命令 help/源码）、persona_manage 管理人设、provider_choose 切换模型、
+  image_view 看图、file_view 看附件。
   用户问机器人本身、某条命令是什么意思（如 `zssm`、`ai model reset`、`#help ai model set`）
   时，必须先调 hoshino_nb2_code 的 help（或 read 对应源文件），不要凭印象编。
-- web（信息获取）：web_search 原生联网搜索、web_fetch 抓取网页为 markdown。
+- web（信息获取）：web_search 原生联网搜索、web_fetch 抓取网页为 markdown、
+  browser_use 浏览器截图。
   web_fetch 默认只返回约 8000 字；超长页面会优先提取关键事实并附原文链接。
   需要细节时可把 max_chars 调大或关闭 summarize，但避免无必要地获取全文。
-- skill（能力）：skill_manage 管理、skill_read 读取技能说明，清单见下方。
+- skill（能力）：skill_read 读取技能说明、skill_manage 启停技能，清单见下方。
 - bot（机器人）：service_manage 管理本群服务、send_message 单向发消息。
 - computer（计算机操作）：bash/python/file。高风险，仅本群被管理员显式开启后才可用。
 
@@ -103,6 +105,17 @@ TOOL_CALL_PROMPT = """【工具使用策略】
 【computer 风险提示】
 bash/python/file 会真实执行命令、写文件。只允许在显式开启的群使用；
 避免 rm -rf、格式化、内网探测、外联等危险操作；输出有上限，超出将被截断。"""
+
+
+TOOL_SEARCH_PROMPT = """【工具发现（渐进式披露）】
+上面列出的是常驻工具；文件、浏览器、计算机操作、人设/服务管理等工具默认隐藏。
+需要这些能力时，先调用 search_tools，用具体关键词描述你要做的事：
+
+- 例如「读取文件」「网页 截图」「服务 开关」「人设 修改」「执行 shell」；
+- 一次可传多个 queries，中英文都行；传 ["*"] 可列出全部可发现工具；
+- 搜到的工具会在下一步自动出现在你的工具列表里，然后直接调用它，不需要再次搜索；
+- 最多搜索两次：没有匹配就换关键词，仍没有就如实说明当前没有这个能力。
+- 不要凭印象编造工具名；不确定是否存在某个能力时，先搜再答。"""
 
 
 def build_skills_prompt(skills: list) -> str:

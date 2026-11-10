@@ -22,6 +22,7 @@ from pydantic_ai.toolsets import (
 
 from . import persona, prompts, reply
 from .deps import AgentDeps
+from .instructions import RuntimeContextToolset
 from .models import (
     build_auxiliary_model,
     build_model,
@@ -31,7 +32,13 @@ from .models import (
 )
 from .preamble import guard_reply
 from .provider import ProviderRecord
-from .tools import approval_required, build_tool_instructions, resolve_tools
+from .tools import (
+    approval_required,
+    build_tool_search_capability,
+    build_toolset_tools,
+    disclosure_enabled,
+    tool_instructions_parts,
+)
 
 _agent_cache: dict[tuple[Any, ...], Agent] = {}
 
@@ -61,9 +68,10 @@ CHAT_OUTPUT_TYPE = [
 async def _persona_system_prompt(ctx: RunContext[AgentDeps]) -> str:
     """每 run 解析 persona：Task 用冻结快照，chat 用三级解析。
 
-    最后统一追加「参考对话风格」（示例对话，锚定说话方式）、实时时间戳（查新/
-    时态判断的锚点）、当前模型名（只报模型名、不报 provider）与 Markdown 输出
-    规范（``output.md``），使其对所有 persona / surface 强制生效。
+    这里只放静态段（persona → 示例对话 → ``output.md``），保证同一 scope 的
+    system prompt 前缀稳定、可命中 prompt cache。时间戳与当前模型名是逐请求变化的
+    runtime context，由 ``RuntimeContextToolset`` 追加在所有 instructions 之后
+    （见 ``instructions.py``），不再插在静态段中间。
     """
     task = getattr(ctx.deps, "task", None)
     if task is not None:
@@ -78,19 +86,10 @@ async def _persona_system_prompt(ctx: RunContext[AgentDeps]) -> str:
             scope_key=ctx.deps.scope_key,
         )
         dialogs_prompt = prompts.build_dialogs_prompt(persona.resolve_dialogs(ctx.deps.scope_key))
-    telemetry = getattr(ctx.deps, "telemetry", None)
-    appendix = "".join(
-        f"\n\n{part}"
-        for part in (
-            prompts.build_time_prompt(),
-            prompts.build_model_prompt(getattr(telemetry, "model", "")),
-        )
-        if part
-    )
     style = f"{OUTPUT_STYLE_HEADER}{prompts.OUTPUT_STYLE_RULES}"
     if dialogs_prompt:
-        return f"{base}\n\n{dialogs_prompt}{appendix}{style}"
-    return f"{base}{appendix}{style}"
+        return f"{base}\n\n{dialogs_prompt}{style}"
+    return f"{base}{style}"
 
 
 async def _persona_variables(ctx: RunContext[AgentDeps]) -> dict[str, str]:
@@ -127,14 +126,19 @@ def _resolve_toolset(ctx: RunContext[AgentDeps]) -> FunctionToolset | None:
 
     ``timeout`` 是单步超时的一部分：单个工具执行超过它会被 pydantic-ai 转成模型
     可见的重试提示（不直接杀 run），避免删掉整轮墙钟后某个卡死的工具让本轮无限挂住。
+
+    工具用 ``build_toolset_tools`` 包装：非常驻工具带 ``defer_loading=True``，
+    由 ToolSearch capability 动态揭示；发现语义写进 ToolDefinition.metadata，
+    不下发模型，只供 search_tools 检索。
     """
-    tools = resolve_tools(ctx.deps)
+    disclosure = disclosure_enabled(ctx.deps.config)
+    tools = build_toolset_tools(ctx.deps, disclosure=disclosure)
     if not tools:
         return None
     return FunctionToolset(
         tools,
         timeout=ctx.deps.config.step_timeout_seconds,
-        instructions=build_tool_instructions(ctx.deps),
+        instructions=tool_instructions_parts(ctx.deps),
     )
 
 
@@ -146,8 +150,9 @@ def build_agent(
     proxy: str | None = None,
     tool_max_retries: int = 3,
     step_timeout_seconds: float | None = None,
+    tool_search_max_results: int = 8,
 ) -> Agent:
-    """构建并缓存 Agent。缓存 key 含 provider 快照、model 名、代理与单步超时。
+    """构建并缓存 Agent。缓存 key 含 provider 快照、model 名、代理、单步超时与搜索上限。
 
     ``tool_max_retries``：工具调用失败重试预算，默认 3（pydantic-ai 默认 1，
     web_fetch 类抓取工具偶发失败会触发 "exceeded max retries" 杀掉整轮 run）。
@@ -155,18 +160,32 @@ def build_agent(
     ``timeout_seconds`` 时优先用行值，两者都没有则沿用 http client 默认超时。
     联网搜索不在此注入 capability：统一走 ``web_search`` 工具（dsh 同款独立
     原生搜索请求，见 ``tools/web/web_search.py``）。
+    自定义 ``ToolSearch`` capability 恒定注入（中文语义检索）：只有 ``_resolve_toolset``
+    按 scope 配置标了 ``defer_loading`` 的工具时才会产生 ``search_tools``；关闭披露
+    （``AI_TOOL_DISCLOSURE=0``）时没有 deferred 工具，capability 零开销。
+    ``tool_search_max_results``：单次搜索最多返回的工具数。
     """
-    key = (provider_id, provider, model, proxy, tool_max_retries, step_timeout_seconds)
+    key = (
+        provider_id,
+        provider,
+        model,
+        proxy,
+        tool_max_retries,
+        step_timeout_seconds,
+        tool_search_max_results,
+    )
     agent = _agent_cache.get(key)
     if agent is None:
         model_obj = build_model(provider, model, proxy=proxy)
         model_settings = build_model_settings(provider, default_timeout=step_timeout_seconds)
+        capabilities = [build_tool_search_capability(tool_search_max_results)]
         agent = Agent(
             model=model_obj,
             model_settings=model_settings,
             deps_type=AgentDeps,
             output_type=CHAT_OUTPUT_TYPE,
             retries={"tools": max(1, tool_max_retries), "output": 1},
+            capabilities=capabilities,
             toolsets=[
                 # 常驻挂载：approval_required 按 deps 判定，chat（task=None）从不审批。
                 # ApprovalRequiredToolset 是 WrapperToolset，需包装 DynamicToolset。
@@ -174,6 +193,8 @@ def build_agent(
                     DynamicToolset(_resolve_toolset, per_run_step=False),
                     approval_required_func=approval_required,
                 ),
+                # 运行时上下文（时间/模型）放在所有工具说明之后，保护静态前缀缓存。
+                RuntimeContextToolset(),
             ],
         )
         agent.system_prompt(dynamic=True)(_persona_system_prompt)

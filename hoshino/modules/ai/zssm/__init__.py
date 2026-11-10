@@ -37,7 +37,7 @@ from pydantic_ai.messages import TextContent
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import UsageLimits
 
-from hoshino.ai import documents, errors, prompts, provider, providers, runner
+from hoshino.ai import audit, documents, errors, prompts, provider, providers, runner
 from hoshino.ai.base import get_config
 from hoshino.ai.deps import AgentDeps
 from hoshino.ai.deps_build import build_permission_snapshot, construct_chat_deps
@@ -419,6 +419,8 @@ async def _(bot: Bot, event: Event, text: str = ParamText()):
         )
         await send_to_event(bot, event, "解释失败，请稍后重试。")
         return
+    finally:
+        audit.record_run(run_log, agent_deps)
 
     if result is None:
         await send_to_event(bot, event, "模型没有返回内容。")

@@ -576,6 +576,7 @@ async def test_chat_uses_default_provider(monkeypatch, tmp_store):
         proxy=None,
         tool_max_retries=3,
         step_timeout_seconds=None,
+        tool_search_max_results=8,
     ):
         captured["provider_id"] = provider_id
         captured["provider_record"] = provider_record
@@ -583,6 +584,7 @@ async def test_chat_uses_default_provider(monkeypatch, tmp_store):
         captured["proxy"] = proxy
         captured["tool_max_retries"] = tool_max_retries
         captured["step_timeout_seconds"] = step_timeout_seconds
+        captured["tool_search_max_results"] = tool_search_max_results
         return FakeAgent(FakeResult("hi"))
 
     monkeypatch.setattr(chat.providers, "build_agent", fake_build)
@@ -598,6 +600,7 @@ async def test_chat_uses_default_provider(monkeypatch, tmp_store):
     assert captured["proxy"] == chat.get_config().proxy
     assert captured["tool_max_retries"] == 3
     assert captured["step_timeout_seconds"] == chat.get_config().step_timeout_seconds
+    assert captured["tool_search_max_results"] == chat.get_config().tool_search_max_results
     assert len(sent) == 1
 
 

@@ -16,6 +16,7 @@ from pydantic_ai.tools import DeferredToolRequests
 from hoshino.platform.target import load_target
 
 from .. import (
+    audit,
     context,
     harness,
     hooks,
@@ -114,6 +115,7 @@ async def run_task_run(
         proxy=provider.resolve_effective_proxy(record, config.proxy),
         tool_max_retries=config.tool_max_retries,
         step_timeout_seconds=config.step_timeout_seconds,
+        tool_search_max_results=config.tool_search_max_results,
     )
     deps = build_task_deps(ctx, config)
     history = context.deserialize_messages(ctx.extra.get("message_history_json"))
@@ -136,18 +138,22 @@ async def run_task_run(
     prompt = pre.prompt if pre.action == "rewrite" and pre.prompt is not None else ctx.prompt
 
     run_log = runner.RunLog()
-    result = await runner.run_agent_with_retry(
-        agent,
-        prompt,
-        deps=deps,
-        message_history=history,
-        deferred_tool_results=deferred,
-        conversation_id=ctx.conversation_id or None,
-        output_type=TaskOutput,
-        capabilities=capabilities,
-        on_event=on_event,
-        run_log=run_log,
-    )
+    try:
+        result = await runner.run_agent_with_retry(
+            agent,
+            prompt,
+            deps=deps,
+            message_history=history,
+            deferred_tool_results=deferred,
+            conversation_id=ctx.conversation_id or None,
+            output_type=TaskOutput,
+            capabilities=capabilities,
+            on_event=on_event,
+            run_log=run_log,
+        )
+    finally:
+        # 审批挂起/失败也会中断 run：审计照记，便于区分「没调用」和「调了没返回」。
+        audit.record_run(run_log, deps)
     if result is None:
         raise TaskRuntimeError("Agent run 未返回结果")
 

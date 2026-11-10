@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import ast
 import os
-from typing import Literal
+from typing import Annotated, Literal
 
 from arclet.alconna import command_manager
+from pydantic import Field
 from pydantic_ai import RunContext
 
 from ...deps import AgentDeps
@@ -350,9 +351,17 @@ def _lookup_help(query: str) -> str:
 
 async def hoshino_nb2_code(
     ctx: RunContext[AgentDeps],
-    action: RepoAction,
-    path: str = "",
-    query: str = "",
+    action: Annotated[
+        RepoAction,
+        Field(
+            description=(
+                "操作：overview 仓库概览 / norms 开发规范 / flow 工作流程 / "
+                "ai_module AI 模块指南 / help 查命令 / read 读源码"
+            )
+        ),
+    ],
+    path: Annotated[str, Field(description="read 操作要读的仓库相对路径，其他操作为空")] = "",
+    query: Annotated[str, Field(description="help 操作的查询词（命令名或自然语言）")] = "",
 ) -> str:
     """了解 hoshino.nb2 仓库与机器人命令：概况 / 规范 / 流程 / 命令 help（只读）。
 

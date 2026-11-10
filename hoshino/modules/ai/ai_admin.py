@@ -32,10 +32,13 @@ provider 管理语义（全局资源，不与群绑定）：
 
 from __future__ import annotations
 
+import time
+
 from nonebot.adapters import Bot, Event
 from nonebot_plugin_alconna.uniseg import Target
 
 from hoshino.ai import (
+    audit,
     deps,
     metrics,
     persona,
@@ -81,7 +84,8 @@ USAGE = (
     "其他：\n"
     "  ai search list / add <名字> <kind> / default|set <名字> / remove\n"
     "  ai status / ai stats [provider_id]\n"
-    "  ai clear [scope] / ai contexts [scope] / ai tools ... / ai persona ...\n"
+    "  ai clear [scope] / ai contexts [scope] / ai persona ...\n"
+    "  ai tools list|on|off|audit            工具开关与调用审计\n"
     "  ai config [set <key> <value> | reset <key>]  在线改代理/渲染参数并写盘\n"
     "  ai task research|plan|status|list|approve|deny|cancel|workspaces\n"
     "用 ai setup / ai model / ai search / ai config 查看参数说明。"
@@ -96,14 +100,11 @@ _SETUP_USAGE = (
 
 _TOOLS_USAGE = (
     "AI 工具管理（仅超级用户）：\n"
-    "  ai tools list [chat|task]           查看可用工具\n"
+    "  ai tools list [chat|task]           查看可用工具（常驻 / 按需发现）\n"
     "  ai tools on|off <类别> [chat|task]  开启/关闭类别（默认 chat）\n"
+    "  ai tools audit [天数]               工具调用审计（token / 缓存 token / 耗时）\n"
     "类别：core / computer / bot / web / skill"
 )
-
-
-def _tool_name(tool) -> str:
-    return getattr(tool, "name", None) or getattr(tool, "__name__", None) or "?"
 
 
 _PERSONA_USAGE = (
@@ -828,6 +829,8 @@ async def _handle_tools(bot: Bot, event: Event, args: list[str]) -> None:
         await _tools_list(bot, event, rest)
     elif action in ("on", "off"):
         await _tools_set(bot, event, action == "on", rest)
+    elif action == "audit":
+        await _tools_audit(bot, event, rest)
     else:
         await send_to_event(bot, event, _TOOLS_USAGE)
 
@@ -864,22 +867,43 @@ async def _tools_list(bot: Bot, event: Event, args: list[str]) -> None:
         return
 
     where = "本群" if get_group_id(event) is not None else "当前会话"
-    resolved = tools.resolve_tools(_list_deps(scope_key, surface))
+    config = get_config()
+    disclosure = tools.disclosure_enabled(config)
+    registrations = tools.resolve_tool_registrations(_list_deps(scope_key, surface))
     surface_hint = "" if surface == "chat" else f"（{surface}）"
-    if not resolved:
+    if not registrations:
         await send_to_event(bot, event, f"{where}{surface_hint}没有可用工具。")
         return
 
     # 按类别分组展示（类别名与工具名保持原始值，便于 on/off 操控）。
     by_category: dict[str, list[str]] = {}
-    for tool in resolved:
-        by_category.setdefault(tools.tool_category(tool), []).append(_tool_name(tool))
+    for reg in registrations:
+        label = reg.tool_id if (not disclosure or reg.always_on) else f"{reg.tool_id}（按需）"
+        by_category.setdefault(reg.category, []).append(label)
 
     lines = [f"{where}{surface_hint}可用工具："]
     lines.extend(
         f"  · {category}：{'、'.join(by_category[category])}" for category in sorted(by_category)
     )
+    if disclosure:
+        lines.append("  · 发现：search_tools（按需检索；不带「按需」的工具常驻可见）")
     await send_to_event(bot, event, "\n".join(lines))
+
+
+async def _tools_audit(bot: Bot, event: Event, args: list[str]) -> None:
+    """``ai tools audit [天数]``：按工具聚合 token / 缓存 token / 耗时。"""
+    days = 7
+    if args:
+        try:
+            days = int(args[0])
+        except ValueError:
+            await send_to_event(bot, event, "用法：ai tools audit [天数]，天数需为正整数。")
+            return
+        if days <= 0:
+            await send_to_event(bot, event, "用法：ai tools audit [天数]，天数需为正整数。")
+            return
+    rows = store.aggregate_tool_usage(since_ts=time.time() - days * 86400)
+    await send_to_event(bot, event, audit.format_tool_usage(rows, days=days))
 
 
 async def _tools_set(bot: Bot, event: Event, enabled: bool, args: list[str]) -> None:

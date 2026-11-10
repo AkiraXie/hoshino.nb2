@@ -62,6 +62,12 @@ class AIConfig:
     # 工具调用失败重试预算（pydantic-ai 默认 1）。web_fetch 等抓取工具偶发失败
     # 会触发 "exceeded max retries" 直接杀掉整轮 run，调高以容错。
     tool_max_retries: int = 3
+    # 渐进式披露：常驻工具直接注入，其余工具经 search_tools 检索后在同一 run 内
+    # 动态出现（pydantic-ai ToolSearch capability）。关闭时回退旧行为：所有已授权
+    # 工具一次性注入。
+    tool_disclosure: bool = True
+    # search_tools 单次最多返回的工具数；太小会漏匹配，太大则白占上下文。
+    tool_search_max_results: int = 8
     # web_fetch 抓取网页时的 HTTPS 证书校验开关。默认校验；个别证书异常的
     # 站点/代理环境可改为 False 关闭校验以恢复可用。
     web_fetch_verify_ssl: bool = True

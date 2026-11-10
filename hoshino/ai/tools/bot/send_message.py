@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
+from pydantic import Field
 from pydantic_ai import RunContext
 
 from hoshino.platform.message import send_to_event
@@ -15,7 +18,10 @@ from ...deps import AgentDeps
 _MAX_MESSAGE_CHARS = 2000
 
 
-async def send_message(ctx: RunContext[AgentDeps], message: str) -> str:
+async def send_message(
+    ctx: RunContext[AgentDeps],
+    message: Annotated[str, Field(description="要发送的纯文本消息；不要以 # 开头")],
+) -> str:
     """向当前会话单向发送一条消息（不开启新对话轮次）。
 
     仅用于：向用户追问关键信息、耗时动作后的主动通知、工具执行完毕后的结果告知。

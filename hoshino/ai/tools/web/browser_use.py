@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from typing import Annotated
 from urllib.parse import urlparse
 
+from pydantic import Field
 from pydantic_ai import BinaryContent, RunContext
 
 from hoshino.ai.net import is_private_host
@@ -51,8 +53,10 @@ async def browse_page_screenshot(
 
 async def browser_use(
     ctx: RunContext[AgentDeps],
-    url: str,
-    prompt: str = "这是网页截图，请描述页面主要内容与关键文字。",
+    url: Annotated[str, Field(description="要打开的网页 HTTP(S) URL；不支持内网地址")],
+    prompt: Annotated[str, Field(description="保留参数，当前不参与截图，可留空")] = (
+        "这是网页截图，请描述页面主要内容与关键文字。"
+    ),
 ):
     """用 Playwright 打开网页并截图，返回图片内容供当前模型直接看。
 

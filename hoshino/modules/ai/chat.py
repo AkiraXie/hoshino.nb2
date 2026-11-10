@@ -42,6 +42,7 @@ from pydantic_ai.usage import UsageLimits
 
 from hoshino import hsn_nickname
 from hoshino.ai import (
+    audit,
     context,
     documents,
     errors,
@@ -379,6 +380,7 @@ async def _handle_chat_turn(bot: Bot, event: Event, scope_key: str, prompt: str)
         proxy=provider.resolve_effective_proxy(record, config.proxy),
         tool_max_retries=config.tool_max_retries,
         step_timeout_seconds=config.step_timeout_seconds,
+        tool_search_max_results=config.tool_search_max_results,
     )
     # 失败可观测性：RunLog 记录本轮发起过的工具调用（含超时前），异常时随日志
     # 输出定位是模型侧问题还是工具侧问题（如 web_search）。
@@ -437,6 +439,9 @@ async def _handle_chat_turn(bot: Bot, event: Event, scope_key: str, prompt: str)
         )
         await send_to_event(bot, event, f"AI 请求失败（{type(exc).__name__}），请稍后再试。")
         return
+    finally:
+        # 成功、超时、失败都落工具审计（token / 缓存 token 按调用归因）。
+        audit.record_run(run_log, agent_deps)
     if result is None:
         return
 

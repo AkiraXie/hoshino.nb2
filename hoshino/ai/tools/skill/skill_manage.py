@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
+from pydantic import Field
 from pydantic_ai import RunContext
 
 from ... import skills, store
@@ -14,8 +15,10 @@ SkillAction = Literal["list", "enable", "disable"]
 
 async def skill_manage(
     ctx: RunContext[AgentDeps],
-    action: SkillAction = "list",
-    skill_name: str = "",
+    action: Annotated[
+        SkillAction, Field(description="操作：list 列出 / enable 启用 / disable 停用")
+    ] = "list",
+    skill_name: Annotated[str, Field(description="技能名；enable/disable 必填")] = "",
 ) -> str:
     """管理技能启停。
 

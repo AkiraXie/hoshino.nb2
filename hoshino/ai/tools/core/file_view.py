@@ -1,5 +1,8 @@
 """core/file_view：读取聊天附件和工作目录内的文本、HTML、PDF、图片。"""
 
+from typing import Annotated
+
+from pydantic import Field
 from pydantic_ai import RunContext
 
 from ... import documents
@@ -8,9 +11,14 @@ from ...deps import AgentDeps
 
 async def file_view(
     ctx: RunContext[AgentDeps],
-    source: str,
-    start_line: int | None = None,
-    end_line: int | None = None,
+    source: Annotated[
+        str,
+        Field(description="本地附件路径、工作目录文件路径或 HTTP(S) 文件 URL"),
+    ],
+    start_line: Annotated[
+        int | None, Field(description="可选：从第几行开始（1 起算，文本文件）")
+    ] = None,
+    end_line: Annotated[int | None, Field(description="可选：读到第几行（含）")] = None,
 ):
     """查看一个本地附件/工作目录文件或 HTTP(S) 文件 URL。
 

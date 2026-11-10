@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
+from pydantic import Field
 from pydantic_ai import RunContext
 
 from ... import skills, store
 from ...deps import AgentDeps
 
 
-async def skill_read(ctx: RunContext[AgentDeps], skill_name: str) -> str:
+async def skill_read(
+    ctx: RunContext[AgentDeps],
+    skill_name: Annotated[str, Field(description="技能名，必须与提示词里的可用技能清单一致")],
+) -> str:
     """读取指定技能的完整说明。
 
     只可读取当前 scope 已启用的技能；未启用或不存在会报错并列出可用技能。

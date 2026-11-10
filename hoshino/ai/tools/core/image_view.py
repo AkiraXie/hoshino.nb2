@@ -10,8 +10,10 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from urllib.parse import urlparse
 
+from pydantic import Field
 from pydantic_ai import BinaryContent, RunContext
 
 from hoshino.ai.net import is_private_host
@@ -32,7 +34,10 @@ async def fetch_image_as_content(
     return await media.fetch_image_url(url, verify_ssl=verify_ssl, proxy=fetch_proxy)
 
 
-async def image_view(ctx: RunContext[AgentDeps], url: str):
+async def image_view(
+    ctx: RunContext[AgentDeps],
+    url: Annotated[str, Field(description="图片的 HTTP(S) URL；不支持私有/内网地址")],
+):
     """抓取指定 URL 的图片并返回图片内容（供当前模型直接看图）。
 
     动图返回多张代表帧（按时间先后）。仅当需要查看具体图片 URL 的内容时使用；

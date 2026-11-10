@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
+from pydantic import Field
 from pydantic_ai import RunContext
 
 from hoshino.core.service import Service
@@ -15,7 +16,9 @@ ServiceAction = Literal["status", "enable", "disable"]
 
 async def service_manage(
     ctx: RunContext[AgentDeps],
-    action: ServiceAction = "status",
+    action: Annotated[
+        ServiceAction, Field(description="操作：status 查看 / enable 启用 / disable 停用")
+    ] = "status",
 ) -> str:
     """管理本群 AI 服务启停。
 

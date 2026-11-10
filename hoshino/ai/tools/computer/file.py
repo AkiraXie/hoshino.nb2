@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Literal
+from typing import Annotated, Literal
 
+from pydantic import Field
 from pydantic_ai import BinaryContent, RunContext
 
 from ... import documents
@@ -59,9 +60,11 @@ def _write_text(path: str, content: str) -> None:
 
 async def file(
     ctx: RunContext[AgentDeps],
-    path: str,
-    mode: FileMode = "read",
-    content: str = "",
+    path: Annotated[str, Field(description="工作目录内的相对路径（不得越界或指向敏感路径）")],
+    mode: Annotated[
+        FileMode, Field(description="操作：read 读取 / list 列目录 / write 写入 / delete 删除")
+    ] = "read",
+    content: Annotated[str, Field(description="写入内容；仅 write 使用，限 1MB")] = "",
 ) -> str | BinaryContent | list[BinaryContent]:
     """在工作目录内读写文件（限 1MB，delete 为高风险）。
 
