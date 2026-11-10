@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 import httpx
 
 from hoshino.core.config import config
+from hoshino.util.media_store import media_blobs
 from hoshino.util.proxy import get_outside_proxy, normalize_proxy
 
 from .post import XPost
@@ -40,10 +41,8 @@ class XMediaStore:
         return errors
 
     async def persist(self, post: XPost, max_media: int) -> XPost:
-        # The original tweet owns its media, so process the repost first: shared
-        # media lands in the original's directory (root/<orig_uid>/<orig_id>/).
-        # Together with the exists-check in _download, every later retweet of the
-        # same original reuses that single file instead of saving another copy.
+        # 原推拥有媒体，先处理 repost：共享媒体落在原推目录，后续转发复用同一路径。
+        # 不同 post 目录之间再由 media_blobs 按源 URL 收敛成同一 inode（见 _download）。
         chain: list[XPost] = []
         if isinstance(post.repost, XPost):
             chain.append(post.repost)
@@ -137,8 +136,13 @@ class XMediaStore:
         fallback = f"media-{hashlib.sha1(url.encode('utf-8')).hexdigest()[:12]}"  # noqa: S324
         filename = Path(urlparse(url).path).name or fallback
         target = self.root / post.uid / post.id / filename
+
+        blob = await media_blobs.lookup(url)
+        if blob is not None:
+            return await media_blobs.link(blob, target)
         if target.exists():
             return target
+
         await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
         temporary = target.with_name(f".{target.name}.part")
         try:
@@ -157,7 +161,9 @@ class XMediaStore:
                         await asyncio.to_thread(handle.write, chunk)
                 finally:
                     await asyncio.to_thread(handle.close)
-            await asyncio.to_thread(temporary.replace, target)
+            blob = await media_blobs.adopt(url, temporary)
+            await media_blobs.link(blob, target)
+            await asyncio.to_thread(temporary.unlink, missing_ok=True)
             return target
         except (httpx.HTTPError, OSError, ValueError) as exc:
             await asyncio.to_thread(temporary.unlink, missing_ok=True)

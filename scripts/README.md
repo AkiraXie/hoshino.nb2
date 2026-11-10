@@ -110,3 +110,21 @@ uv run memray tree data/profiles/<capture>.bin
 - [Live Reporting（终端 TUI）](https://bloomberg.github.io/memray/live.html)
 - [Flame Graph Reporter（含 temporal / leaks / split-threads）](https://bloomberg.github.io/memray/flamegraph.html)
 - [Attaching to a running process](https://bloomberg.github.io/memray/attach.html)
+
+## 媒体去重（weibo / x 转发链）
+
+转发链 `a->b->c` 与 `b->d` 会把同一份原图/原视频带进多个 post 目录。
+`dedupe_media.py` 以文件内容（sha256）判重，把重复文件替换为同一 inode 的硬链接：
+每个 post 的 `images/N.jpg` 路径与内容不变，`message.json` 不动，只回收磁盘。
+
+```bash
+# 只统计（默认），不会修改任何文件
+python scripts/dedupe_media.py --report
+# 执行硬链接去重；先停 bot，避免归档写入与替换并发
+python scripts/dedupe_media.py --apply
+# 只处理某个根目录（默认 data/weibomsgs + data/x）
+python scripts/dedupe_media.py --apply --root data/thumbnails
+```
+
+新归档的媒体由 `hoshino/util/media_store.py` 按源 URL 收敛到 `data/media_blobs/`：
+同一 URL 只下载/保存一次，各 post 目录硬链接同一个 blob。

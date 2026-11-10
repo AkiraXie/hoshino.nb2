@@ -1,6 +1,6 @@
 import asyncio
 import json
-import shutil
+import os
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,6 +20,7 @@ from hoshino.platform import (
 )
 from hoshino.types import MessageLike
 from hoshino.util.media import save_img_by_path, save_video_by_path
+from hoshino.util.media_store import media_blobs
 from hoshino.util.message import send_group_segments
 
 from ..pw import (
@@ -215,6 +216,12 @@ class _PostAssetService:
 
         async def _download_one(index: int, url: str) -> Path | None:
             filepath = dirpath / post.build_download_filename(index, suffix)
+            # 同一源 URL 只下载/保存一次：已有 blob 时直接硬链接，转发链里的重复媒体
+            # 因此不会生成第二份文件。存量只收本次下载的文件——旧缓存可能是同一
+            # 文件名下的旧内容，登记进 URL 存量会污染后续所有同 URL 的媒体。
+            blob = await media_blobs.lookup(url)
+            if blob is not None:
+                return await media_blobs.link(blob, filepath)
             if filepath.exists():
                 return filepath
             try:
@@ -223,7 +230,8 @@ class _PostAssetService:
                 sv.logger.exception(f"Error downloading resource {url}", exception=True)
                 return None
             if saved:
-                return saved
+                await media_blobs.adopt(url, Path(saved))
+                return Path(saved)
             sv.logger.error(f"Failed to save resource {url}")
             return None
 
@@ -340,6 +348,7 @@ class _PostArchiveStore:
                 post.user_avatar_image,
                 avatar_path,
                 referer=post.get_referer(),
+                dedupe=False,
             )
         except Exception as e:
             sv.logger.warning(f"Failed to save avatar for {post.uid}: {e}")
@@ -385,34 +394,41 @@ class _PostArchiveStore:
         target: Path,
         *,
         referer: str,
+        dedupe: bool = True,
     ) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         if isinstance(resource, bytes):
-            target.write_bytes(resource)
+            await asyncio.to_thread(self._write_bytes, target, resource)
             return
 
         source_path = Path(resource)
         if source_path.exists():
-            if source_path.resolve() != target.resolve():
-                shutil.copy2(source_path, target)
+            # 归档里的图片/视频是其它转发 post 也能共享的 inode，只能换链接，
+            # 不能原地复制覆盖。
+            await media_blobs.link(source_path, target)
             return
 
-        if target.suffix == ".mp4":
-            saved = await save_video_by_path(
-                resource,
-                target,
-                True,
-                headers={"referer": referer},
-            )
-        else:
-            saved = await save_img_by_path(
-                resource,
-                target,
-                True,
-                headers={"referer": referer},
-            )
+        temporary = target.with_name(f".{target.name}.download{target.suffix}")
+        temporary.unlink(missing_ok=True)
+        saver = save_video_by_path if target.suffix == ".mp4" else save_img_by_path
+        saved = await saver(resource, temporary, True, headers={"referer": referer})
         if not saved:
+            temporary.unlink(missing_ok=True)
             raise FileNotFoundError(f"failed to save resource: {resource}")
+        saved = Path(saved)
+        if dedupe:
+            blob = await media_blobs.adopt(resource, saved)
+            await media_blobs.link(blob, target)
+            saved.unlink(missing_ok=True)
+        else:
+            # 头像按天刷新，同一 URL 的内容可能变化，不能进 URL 存量。
+            await asyncio.to_thread(os.replace, saved, target)
+
+    @staticmethod
+    def _write_bytes(target: Path, content: bytes) -> None:
+        temporary = target.with_name(f".{target.name}.write{target.suffix}")
+        temporary.write_bytes(content)
+        os.replace(temporary, target)
 
     def _read_metadata(self, msg_dir: Path, uid: str, post_id: str) -> dict:
         metadata_path = msg_dir / "message.json"
